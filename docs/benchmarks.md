@@ -27,16 +27,20 @@ what that means for a whole training loop see
 | torch CPU backend | 16,384 aircraft, 16 threads, float32 | 0.86 M | 1.2 µs | 7.0 µs | 7.0× |
 | torch GPU backend, eager | 262,144 aircraft | 18.9 M | 53 ns | 320 ns | 154× |
 | torch GPU backend, CUDA graph | 262,144 aircraft | 33.8 M | 30 ns | 180 ns | 277× |
-| **CUDA kernel** | 262,144 aircraft | **2.95 G** | **0.34 ns** | **2.0 ns** | **24,100×** |
+| **CUDA kernel** | 262,144 aircraft | **4.52 G** | **0.22 ns** | **1.3 ns** | **37,000×** |
 
 Cost per aircraft-frame = 1 / throughput, i.e. amortised over the whole batch (for JSBSim,
 over the processes).  It is the number to plug into the formula in the next section.
 
-Physics only, the kernel is **1,240×** JSBSim running on all 32 hardware threads of this
-CPU.  2.95 G aircraft-frames/s is 24.5 million aircraft at the real-time rate of 120 frames
+Physics only, the kernel is **1,900×** JSBSim running on all 32 hardware threads of this
+CPU.  4.52 G aircraft-frames/s is 37.6 million aircraft at the real-time rate of 120 frames
 per second.
 
 ## CUDA kernel and torch GPU backend, by batch size
+
+The CUDA kernel at 262,144 aircraft is v0.2.2 (`__launch_bounds__(128, 4)` and shared alpha
+brackets; results bit-identical to v0.2.1).  The other rows, `bench.json` and the throughput
+plot are still the v0.2.1 measurements.
 
 | aircraft | torch eager | torch + CUDA graph | CUDA kernel | kernel / graph |
 |---|---|---|---|---|
@@ -45,7 +49,7 @@ per second.
 | 16,384 | 1.45 M | 10.2 M | 2.30 G | 227× |
 | 65,536 | 5.75 M | 25.2 M | 2.77 G | 110× |
 | 131,072 | 11.0 M | 31.5 M | 2.93 G | 93× |
-| 262,144 | 18.9 M | 33.8 M | 2.95 G | 87× |
+| 262,144 | 18.9 M | 33.8 M | 4.52 G | 134× |
 
 The kernel saturates this GPU from about 65,536 aircraft.  The torch backend launches many
 small kernels per frame; a CUDA graph removes the launch overhead but not the memory traffic
