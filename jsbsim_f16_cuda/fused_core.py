@@ -130,13 +130,20 @@ def _aero_code(aero, dbl: bool) -> tuple[str, str]:
     순서는 함수 번호 순**이다 (torch 는 `vals @ axis_mat` GEMM 이라 구현 정의다).
     """
     decl, code = [], []
+    seen = {}   # (독립변수, 브레이크포인트) -> 이미 구한 구간 (같은 축은 한 번만 찾는다)
     tv_expr = {0: "one"}
     st = ["one"] + [f"X_{n}" for n in aero.state_names]
+    zero_slot = 1 + list(aero.state_names).index("speedbrake") if "speedbrake" in aero.state_names else -1
     for i, (var, bp, data, idx) in enumerate(aero._g1):
         decl.append(arr(f"A1BP{i}", bp, dbl))
         decl.append(arr(f"A1D{i}", data, dbl))
         n = len(bp)
-        code.append(f"    int a1i{i}; REAL a1t{i}; bracket(A1BP{i}, {n}, X_{var}, a1i{i}, a1t{i});\n")
+        key = (var, np.asarray(bp).tobytes())
+        if key in seen:
+            code.append(f"    int a1i{i} = {seen[key][0]}; REAL a1t{i} = {seen[key][1]};\n")
+        else:
+            code.append(f"    int a1i{i}; REAL a1t{i}; bracket(A1BP{i}, {n}, X_{var}, a1i{i}, a1t{i});\n")
+            seen[key] = (f"a1i{i}", f"a1t{i}")
         for k, slot in enumerate(idx):
             code.append(f"    REAL tv{slot} = lerp_t(A1D{i}[{k * n} + a1i{i}], "
                         f"A1D{i}[{k * n} + a1i{i} + 1], a1t{i});\n")
@@ -146,9 +153,15 @@ def _aero_code(aero, dbl: bool) -> tuple[str, str]:
         decl.append(arr(f"A2C{i}", cbp, dbl))
         decl.append(arr(f"A2D{i}", data, dbl))
         R, Cn = len(rbp), len(cbp)
-        code.append(f"    int a2r{i}, a2c{i}; REAL a2rt{i}, a2ct{i};\n"
-                    f"    bracket(A2R{i}, {R}, X_{rv}, a2r{i}, a2rt{i});\n"
-                    f"    bracket(A2C{i}, {Cn}, X_{cv}, a2c{i}, a2ct{i});\n")
+        code.append(f"    int a2r{i}, a2c{i}; REAL a2rt{i}, a2ct{i};\n")
+        for v, b, iv, tv, nb, tab in ((rv, rbp, f"a2r{i}", f"a2rt{i}", R, f"A2R{i}"),
+                                      (cv, cbp, f"a2c{i}", f"a2ct{i}", Cn, f"A2C{i}")):
+            key = (v, np.asarray(b).tobytes())
+            if key in seen:
+                code.append(f"    {iv} = {seen[key][0]}; {tv} = {seen[key][1]};\n")
+            else:
+                code.append(f"    bracket({tab}, {nb}, X_{v}, {iv}, {tv});\n")
+                seen[key] = (iv, tv)
         for k, slot in enumerate(idx):
             b = f"{k * R * Cn} + a2r{i} * {Cn} + a2c{i}"
             code.append(f"    REAL tv{slot} = interp2(A2D{i}, {b}, {Cn}, a2rt{i}, a2ct{i});\n")
@@ -162,7 +175,11 @@ def _aero_code(aero, dbl: bool) -> tuple[str, str]:
         prod = st[int(gidx[f, 0])]
         for k in range(1, gidx.shape[1]):
             prod = f"({prod} * {st[int(gidx[f, k])]})"
-        code.append(f"    REAL fn{f} = ({prod} * {tv_expr[int(tvof[f])]}) * {lit(const[f], dbl)};\n")
+        if zero_slot in [int(g) for g in gidx[f]]:
+            # 커널은 X_speedbrake = 0 으로 고정 -> 이 항은 (유한한 값에서) 항상 0
+            code.append(f"    REAL fn{f} = (REAL)0;\n")
+        else:
+            code.append(f"    REAL fn{f} = ({prod} * {tv_expr[int(tvof[f])]}) * {lit(const[f], dbl)};\n")
         sums[int(axis[f])].append(f"fn{f}")
     names = ("aD", "aY", "aL", "al", "am", "an")
     for a in range(6):
@@ -834,7 +851,7 @@ __device__ __forceinline__ void core_post(Core& c, const Pre& s, const Env& E,
 
 # 조종간 드라이버 -- `F16Stick.step(stick, substeps)` 와 같은 일
 _STICK_KERNEL = r"""
-extern "C" __global__ void __launch_bounds__(128)
+extern "C" __global__ void __launch_bounds__(128, 4)
 stick_step(int N, int n_sub, CORE_ARGS,
            REAL* __restrict__ held_b, unsigned char* __restrict__ etrim_b,
            unsigned char* __restrict__ tframe_b, const REAL* __restrict__ stick,
